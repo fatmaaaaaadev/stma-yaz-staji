@@ -279,22 +279,120 @@ class ClientHandler(threading.Thread):
                     self.server.db.mark_document_delivered(doc_id)
 
 # =====================================================================
-# Program girişi (Aşama 8'de yönetici paneli eklenecek)
+# Sistem Yöneticisi Paneli (tkinter)
 # =====================================================================
+def run_admin_gui(server: STMAServer) -> None:
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title("STMA - Sistem Yöneticisi Paneli")
+    root.geometry("1000x680")
+
+    top = ttk.Frame(root, padding=8)
+    top.pack(fill="x")
+    key_label = ttk.Label(top, font=("Segoe UI", 10, "bold"))
+    key_label.pack(side="left")
+    ttk.Button(top, text="RSA anahtarını şimdi yenile",
+               command=lambda: threading.Thread(target=server.rotate_keys, daemon=True).start()
+               ).pack(side="right")
+
+    nb = ttk.Notebook(root)
+    nb.pack(fill="both", expand=True, padx=8, pady=4)
+
+    # Sekme 1: çevrimiçi kullanıcılar
+    f_users = ttk.Frame(nb)
+    nb.add(f_users, text="Çevrimiçi kullanıcılar")
+    users_tv = ttk.Treeview(f_users, columns=("u", "r", "ip", "g"), show="headings")
+    for c, t, w in (("u", "Kullanıcı", 200), ("r", "Rol", 150), ("ip", "IP adresi", 200),
+                    ("g", "DES oturum anahtarı #", 180)):
+        users_tv.heading(c, text=t)
+        users_tv.column(c, width=w)
+    users_tv.pack(fill="both", expand=True)
+
+    # Sekme 2: olay günlüğü
+    f_logs = ttk.Frame(nb)
+    nb.add(f_logs, text="Olay günlüğü (log)")
+    logs_tv = ttk.Treeview(f_logs, columns=("t", "l", "e"), show="headings")
+    for c, t, w in (("t", "Zaman", 150), ("l", "Seviye", 90), ("e", "Olay", 720)):
+        logs_tv.heading(c, text=t)
+        logs_tv.column(c, width=w)
+    logs_tv.tag_configure("SECURITY", foreground="#b00020")
+    logs_tv.tag_configure("WARN", foreground="#a15c00")
+    sb = ttk.Scrollbar(f_logs, command=logs_tv.yview)
+    logs_tv.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    logs_tv.pack(fill="both", expand=True)
+
+    # Sekme 3: veritabanındaki belgeler (şifreli halleri)
+    f_docs = ttk.Frame(nb)
+    nb.add(f_docs, text="Saklanan belgeler (şifreli)")
+    docs_tv = ttk.Treeview(f_docs, columns=("id", "s", "r", "t", "f", "b", "c", "z"), show="headings")
+    for c, t, w in (("id", "#", 40), ("s", "Gönderen", 100), ("r", "Alıcı", 100), ("t", "Tür", 110),
+                    ("f", "Dosya", 150), ("b", "Bayt", 70), ("c", "Veritabanındaki hali (DES)", 260),
+                    ("z", "Zaman", 140)):
+        docs_tv.heading(c, text=t)
+        docs_tv.column(c, width=w)
+    docs_tv.pack(fill="both", expand=True)
+
+    def refresh_users():
+        users_tv.delete(*users_tv.get_children())
+        for h in server.online_handlers():
+            users_tv.insert("", "end", values=(h.username, proto.ROLES.get(h.role, h.role),
+                                               f"{h.addr[0]}:{h.addr[1]}", h.channel.send_gen))
+
+    def refresh_docs():
+        docs_tv.delete(*docs_tv.get_children())
+        for d in server.db.all_documents_raw():
+            docs_tv.insert("", "end", values=(d["id"], d["sender"], d["receiver"],
+                                              proto.DOC_TYPES.get(d["doc_type"]), d["filename"],
+                                              d["size"], d["ciphertext"][:40] + "...", d["created_at"]))
+
+    def refresh_key_label():
+        gen, key = server.km.current()
+        left = max(0, int(server.rotate_seconds - (time.time() - server.km.rotated_at)))
+        key_label.config(text=f"Aktif RSA anahtarı: #{gen}   Parmak izi: "
+                              f"{cu.key_fingerprint(cu.export_public_key(key))}   "
+                              f"Sonraki yenileme: {left} sn   Port: {server.port}")
+
+    def poll():
+        try:
+            while True:
+                ev = server.events.get_nowait()
+                if ev[0] == "log":
+                    _, ts, level, text = ev
+                    logs_tv.insert("", 0, values=(ts, level, text), tags=(level,))
+                elif ev[0] in ("users", "keys"):
+                    refresh_users()
+                elif ev[0] == "docs":
+                    refresh_docs()
+        except queue.Empty:
+            pass
+        refresh_key_label()
+        root.after(500, poll)
+
+    refresh_docs()
+    poll()
+    root.mainloop()
+
 def main() -> None:
     p = argparse.ArgumentParser(description="STMA sunucusu")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=proto.DEFAULT_PORT)
     p.add_argument("--rotate", type=int, default=120, help="RSA yenileme aralığı (saniye)")
+    p.add_argument("--nogui", action="store_true", help="Yönetici paneli olmadan çalıştır")
     args = p.parse_args()
 
     server = STMAServer(args.host, args.port, args.rotate)
     server.start()
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        print("Sunucu kapatılıyor.")
+    if args.nogui:
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("Sunucu kapatılıyor.")
+    else:
+        run_admin_gui(server)
 
 if __name__ == "__main__":
     main()
